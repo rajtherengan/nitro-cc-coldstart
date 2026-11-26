@@ -19,6 +19,13 @@ also why every dependency has to be baked into the image.
 
 from __future__ import annotations
 
+# Boot timestamps for the phase-level cold-start study (bench/coldstart_phases.py).
+# CLOCK_BOOTTIME starts at zero when the guest kernel's clock starts, so these
+# split "host-side launch" from "inside the guest" without needing debug mode.
+# Taken before the heavy imports on purpose.
+import time as _t
+_T_PY_START = _t.clock_gettime(_t.CLOCK_BOOTTIME)
+
 import base64
 import os
 import socket
@@ -36,7 +43,84 @@ REGION = os.environ.get("AWS_REGION", "us-east-1")
 KMS_PROXY_PORT = os.environ.get("KMS_PROXY_PORT", "8000")
 DEV_MODE = os.environ.get("DEV_MODE") == "1"
 
+_T_IMPORTS_DONE = time.clock_gettime(time.CLOCK_BOOTTIME)
+
 _state: dict = {"data_key": None, "boot_ms": {}}
+_BOOT: dict = {
+    "py_start_s": _T_PY_START,
+    "imports_done_s": _T_IMPORTS_DONE,
+    "listen_s": None,
+}
+
+# Kernel log lines that mark boot phases. Matched as substrings.
+_KMSG_MARKERS = (
+    "Linux version",
+    "Unpacking initramfs",
+    "Trying to unpack rootfs",
+    "Freeing initrd memory",
+    "Freeing unused kernel",
+    "Run /init",
+    "crng init done",
+    "nsm",
+)
+
+
+def _proc_start_s() -> float | None:
+    """This process's start time, seconds since guest boot (10 ms resolution)."""
+    try:
+        with open("/proc/self/stat") as f:
+            fields = f.read().rsplit(")", 1)[1].split()
+        return int(fields[19]) / os.sysconf("SC_CLK_TCK")
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def _read_kmsg() -> list[tuple[float, str]]:
+    """Every record in the kernel ring buffer as (seconds since boot, text).
+    Best effort: returns [] if /dev/kmsg is not readable."""
+    out: list[tuple[float, str]] = []
+    try:
+        fd = os.open("/dev/kmsg", os.O_RDONLY | os.O_NONBLOCK)
+    except OSError:
+        return out
+    try:
+        while True:
+            try:
+                rec = os.read(fd, 8192).decode(errors="replace")
+            except BlockingIOError:
+                break
+            except OSError:  # EPIPE when a record was overwritten; keep going
+                continue
+            if not rec:
+                break
+            head, _, msg = rec.partition(";")
+            parts = head.split(",")
+            if len(parts) >= 3:
+                out.append((int(parts[2]) / 1e6, msg.split("\n", 1)[0]))
+    finally:
+        os.close(fd)
+    return out
+
+
+def boot_info(full_kmsg: bool = False) -> dict:
+    kmsg = _read_kmsg()
+    markers = {}
+    for ts, msg in kmsg:
+        for m in _KMSG_MARKERS:
+            if m in msg and m not in markers:
+                markers[m] = ts
+    info = {
+        "ok": True,
+        "now_s": time.clock_gettime(time.CLOCK_BOOTTIME),
+        "proc_start_s": _proc_start_s(),
+        **_BOOT,
+        "kmsg_markers": markers,
+        "kmsg_last_s": kmsg[-1][0] if kmsg else None,
+        "kmsg_count": len(kmsg),
+    }
+    if full_kmsg:
+        info["kmsg"] = kmsg
+    return info
 
 
 def log(msg: str) -> None:
@@ -104,6 +188,10 @@ def serve_connection(conn: socket.socket) -> None:
                     f"{_state['boot_ms']['kms_unwrap']:.1f} ms")
                 continue
 
+            if req.get("op") == "boot_info":
+                send_frame(conn, boot_info(bool(req.get("full_kmsg"))))
+                continue
+
             if _state["data_key"] is None:
                 send_frame(conn, {"ok": False, "error": "not initialized"})
                 continue
@@ -122,6 +210,7 @@ def serve_connection(conn: socket.socket) -> None:
 def main() -> None:
     log(f"starting, pid={os.getpid()}")
     srv = listen_socket()
+    _BOOT["listen_s"] = time.clock_gettime(time.CLOCK_BOOTTIME)
     log("listening on vsock" if not DEV_MODE else "listening on tcp (dev)")
     while True:
         conn, _ = srv.accept()

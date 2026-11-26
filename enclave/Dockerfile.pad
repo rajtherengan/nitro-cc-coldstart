@@ -1,0 +1,15 @@
+# Same enclave image plus an inert blob, to vary EIF size and nothing else.
+# Built by scripts/45_build_padded.sh on top of cc-enclave:latest.
+#
+# PAD_SRC=urandom gives incompressible bytes; PAD_SRC=zero gives perfectly
+# compressible ones. If cold start differs between them at equal EIF size,
+# something on the path is (de)compressing; if not, the cost is pure bytes
+# copied and measured.
+ARG BASE=cc-enclave:latest
+FROM ${BASE}
+ARG PAD_MIB=0
+ARG PAD_SRC=urandom
+RUN mkdir -p /pad && \
+    if [ "${PAD_MIB}" -gt 0 ]; then \
+      head -c "$((PAD_MIB * 1024 * 1024))" "/dev/${PAD_SRC}" > /pad/blob; \
+    fi
