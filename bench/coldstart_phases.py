@@ -106,8 +106,10 @@ def launch(args, eif: str, memory: int, cpus: int, t0: float, marks: dict):
     if args.local:
         env = dict(os.environ, DEV_MODE="1", TRANSPORT="tcp",
                    ENCLAVE_PORT=str(PORT))
+        cmd = args.local_cmd.split() if args.local_cmd else \
+            [sys.executable, "enclave/app.py"]
         proc = subprocess.Popen(
-            [sys.executable, "enclave/app.py"], env=env,
+            cmd, env=env,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         marks["cli_return"] = now() - t0
         return proc, []
@@ -281,6 +283,9 @@ def main() -> None:
     ap.add_argument("--wrapped-key-file", default="kms/wrapped_key.b64")
     ap.add_argument("--local", action="store_true",
                     help="laptop smoke test: run app.py over TCP, no nitro-cli")
+    ap.add_argument("--local-cmd", default=None,
+                    help="with --local: server to launch instead of app.py "
+                         "(e.g. a locally built enclave/slim binary)")
     ap.add_argument("--out", default=None)
     args = ap.parse_args()
 

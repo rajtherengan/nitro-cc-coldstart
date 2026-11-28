@@ -1,0 +1,53 @@
+# Slim enclave image for the cold-start reduction experiment.
+#
+# Same protocol and same attested-KMS path as enclave/Dockerfile, but:
+#   - the server is one static Go binary (enclave/slim) instead of Python +
+#     cryptography on Amazon Linux;
+#   - the final image is FROM scratch and holds only that binary and, when
+#     WITH_KMS=1, kmstool_enclave_cli plus exactly the shared libraries it loads
+#     and a CA bundle.
+#
+# Build from the repo root:  ./scripts/47_build_slim.sh
+#   WITH_KMS=1 -> app_slim.eif        (needs enclave/bin/kmstool_enclave_cli + libnsm.so)
+#   WITH_KMS=0 -> app_slim_nokms.eif  (boot_info/ping only: the floor)
+
+# ---------------------------------------------------------------- server ---
+FROM golang:1.22 AS build
+WORKDIR /src
+COPY enclave/slim/ .
+RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/slim .
+
+# ----------------------------------------------- kmstool and its libraries ---
+FROM amazonlinux:2023 AS libs
+ARG WITH_KMS=1
+COPY enclave/bin/ /app/
+# Resolve kmstool's shared libraries with the dynamic loader itself (what ldd
+# does), so nothing beyond what it actually links is copied. A scratch image
+# has no ld.so.cache, so every library goes flat into /app (on
+# LD_LIBRARY_PATH); only the loader keeps its fixed path from PT_INTERP.
+RUN set -eu; mkdir -p /out/app; \
+    if [ "$WITH_KMS" = "1" ]; then \
+      test -x /app/kmstool_enclave_cli || { echo "enclave/bin/kmstool_enclave_cli missing"; exit 1; }; \
+      test -f /app/libnsm.so || { echo "enclave/bin/libnsm.so missing"; exit 1; }; \
+      cp /app/kmstool_enclave_cli /app/libnsm.so /out/app/; \
+      LD_TRACE_LOADED_OBJECTS=1 LD_LIBRARY_PATH=/app \
+        /lib64/ld-linux-x86-64.so.2 /app/kmstool_enclave_cli \
+        | awk '/=> \// {print $3} /^[[:space:]]*\// {print $1}' | sort -u \
+        | while read -r lib; do \
+            case "$lib" in \
+              */ld-linux-*) mkdir -p "/out$(dirname "$lib")"; cp -L "$lib" "/out$lib" ;; \
+              *)            cp -L "$lib" "/out/app/$(basename "$lib")" ;; \
+            esac; \
+          done; \
+      mkdir -p /out/etc/pki/tls/certs /out/etc/ssl/certs; \
+      cp -L /etc/pki/tls/certs/ca-bundle.crt /out/etc/pki/tls/certs/ca-bundle.crt; \
+      cp -L /etc/pki/tls/certs/ca-bundle.crt /out/etc/ssl/certs/ca-certificates.crt; \
+      echo "kmstool libraries:"; find /out -type f | sort; \
+    fi
+
+# ------------------------------------------------------------------ final ---
+FROM scratch
+COPY --from=libs /out/ /
+COPY --from=build /out/slim /app/slim
+ENV LD_LIBRARY_PATH=/app TRANSPORT=vsock ENCLAVE_PORT=5005
+CMD ["/app/slim"]

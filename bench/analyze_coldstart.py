@@ -180,7 +180,7 @@ def main(path: str) -> None:
     except ImportError:
         print("matplotlib missing: skipped figure")
     else:
-        fig, ax = plt.subplots(figsize=(7, 0.45 * len(cfgs) + 1.6))
+        fig, ax = plt.subplots(figsize=(9, max(3.2, 0.45 * len(cfgs) + 1.6)))
         cmap = plt.get_cmap("tab20")
         ylabels = [f"{k[0]} ({groups[k][0]['eif_mib']} MiB)"
                    + ("" if (k[1], k[2]) == base else f" m{k[1]} c{k[2]}")
@@ -193,8 +193,8 @@ def main(path: str) -> None:
         ax.set_yticks(range(len(cfgs)))
         ax.set_yticklabels(ylabels, fontsize=8)
         ax.set_xlabel("seconds since run-enclave")
-        ax.legend(fontsize=7, loc="lower right", title="phase ends at",
-                  title_fontsize=7, frameon=False)
+        ax.legend(fontsize=7, loc="upper left", bbox_to_anchor=(1.01, 1.0),
+                  title="phase ends at", title_fontsize=7, frameon=False)
         for side in ("top", "right"):
             ax.spines[side].set_visible(False)
         fig.tight_layout()

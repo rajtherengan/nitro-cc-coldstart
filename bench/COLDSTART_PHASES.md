@@ -85,3 +85,38 @@ kernel + initrd at launch or launch a prebuilt image. The same `boot_info`
 op and guest-clock method work inside a sandbox guest, so the identical
 analysis gives Enclaves vs Sandboxes (confidential) vs Sandboxes (direct) on
 the same images.
+
+## Reduction experiment: the slim image
+
+Fitted on 9 configs / 90 trials (size sweep `phases_20261128_1938` + memory
+sweep `phases_20261128_2027`), within 33 ms everywhere, R² = 0.99997:
+
+    cold start ≈ 0.475 s + 13.93 ms × EIF (MiB) + 0.453 s × enclave memory (GiB)
+
+vCPU count has no effect, and padding content (zeros vs random) has none either.
+So the two levers are bytes in the image and memory given to the enclave.
+`enclave/slim/` tests the first: a static Go server with the same protocol
+(`boot_info`, `init` via kmstool, `ping`) in a `FROM scratch` image.
+
+```bash
+# needs enclave/bin/kmstool_enclave_cli and enclave/bin/libnsm.so (see Dockerfile)
+./scripts/47_build_slim.sh          # prints sizes and PCR0s
+
+# A. boot floor vs the current image, same run, three memory sizes
+SIZES="0" EXTRA_EIFS=enclave/app_slim_nokms.eif,enclave/app_slim.eif \
+  MEMORY="512,1024,3072" ./scripts/46_coldstart_phases.sh
+
+# B. time to first secret with the slim image
+#    on the laptop: ./aws/tighten_key_policy.sh <PCR0 of app_slim.eif>
+SIZES="" EXTRA_EIFS=enclave/app_slim.eif MEMORY="1024,3072" KMS=1 \
+  ./scripts/46_coldstart_phases.sh
+#    afterwards, re-tighten to app.eif's PCR0 if you need the Python image again
+```
+
+If nitro-cli refuses 512 MiB (minimum depends on the allocator's hugepage
+size), drop it and use `MEMORY="1024,2048,3072"`.
+
+Compare B against the Python image's time to first secret at 3072 MiB
+(`phases_20261128_2159` / `_2201`: 4.73–4.77 s). Predicted for the slim image:
+plug its EIF size into the formula above. Where it lands off the line is a
+finding too: it means part of the constant depends on what is in the image.
