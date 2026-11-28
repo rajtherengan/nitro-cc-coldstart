@@ -177,7 +177,12 @@ def serve_connection(conn: socket.socket) -> None:
             t0 = time.perf_counter()
 
             if req.get("op") == "init":
-                key = kms_decrypt(req["wrapped_key"], req.get("creds", {}))
+                try:
+                    key = kms_decrypt(req["wrapped_key"], req.get("creds", {}))
+                except Exception as e:  # report, don't drop the connection
+                    send_frame(conn, {"ok": False,
+                                      "error": f"{type(e).__name__}: {e}"[:300]})
+                    continue
                 _state["data_key"] = key
                 _state["boot_ms"]["kms_unwrap"] = (time.perf_counter() - t0) * 1000
                 send_frame(conn, {

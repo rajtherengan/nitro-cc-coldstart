@@ -7,7 +7,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-SIZES=${SIZES:-"0 64 128 256 384 512"}
+SIZES=${SIZES-"0 64 128 256 384 512"}
 PAD_SRC=${PAD_SRC:-urandom}
 SUFFIX=""
 [ "$PAD_SRC" = "zero" ] && SUFFIX="_zero"

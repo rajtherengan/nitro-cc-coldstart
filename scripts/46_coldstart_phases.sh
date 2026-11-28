@@ -11,7 +11,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-SIZES=${SIZES:-"0 64 128 256 384 512"}
+SIZES=${SIZES-"0 64 128 256 384 512"}
 MEMORY=${MEMORY:-3072}
 CPUS=${CPUS:-2}
 TRIALS=${TRIALS:-10}
