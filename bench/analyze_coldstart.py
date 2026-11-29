@@ -56,6 +56,21 @@ def fnum(x):
         return None
 
 
+def pctl(vals, q):
+    """Percentile with linear interpolation (numpy's default)."""
+    v = sorted(vals)
+    if not v:
+        return None
+    k = (len(v) - 1) * q / 100
+    f = int(k)
+    c = min(f + 1, len(v) - 1)
+    return v[f] + (v[c] - v[f]) * (k - f)
+
+
+SPREAD_METRICS = [("first_reply", "first reply"), ("first_secret", "key unwrapped"),
+                  ("accept", "parent connects")]
+
+
 def linfit(xs, ys):
     n = len(xs)
     if n < 3 or len(set(xs)) < 2:
@@ -100,6 +115,38 @@ def main(path: str) -> None:
         for k in cfgs:
             w.writerow([k[0], groups[k][0]["eif_mib"], k[1], k[2], len(groups[k])]
                        + [round(med[k][m], 4) for m in order])
+
+    # ---- spread per config: median is not enough for scale-out decisions
+    spread = []
+    for k in cfgs:
+        for col, label in SPREAD_METRICS:
+            v = [fnum(r.get(col)) for r in groups[k] if fnum(r.get(col)) is not None]
+            if not v:
+                continue
+            spread.append({
+                "label": k[0], "eif_mib": groups[k][0]["eif_mib"], "memory_mib": k[1],
+                "cpus": k[2], "metric": col, "n": len(v),
+                "p50": pctl(v, 50), "p95": pctl(v, 95),
+                "iqr": pctl(v, 75) - pctl(v, 25), "min": min(v), "max": max(v),
+            })
+    with open(os.path.join(outdir, "spread.csv"), "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=list(spread[0].keys()))
+        w.writeheader()
+        for r in spread:
+            w.writerow({kk: (round(vv, 4) if isinstance(vv, float) else vv)
+                        for kk, vv in r.items()})
+    with open(os.path.join(outdir, "table_spread.tex"), "w") as f:
+        f.write("\\begin{tabular}{@{}lrrrrrr@{}}\n\\toprule\n"
+                "Config & $n$ & p50 (s) & p95 (s) & IQR (ms) & min (s) & max (s) \\\\\n"
+                "\\midrule\n")
+        for r in spread:
+            if r["metric"] not in ("first_reply", "first_secret"):
+                continue
+            name = f"{r['label']} m{r['memory_mib']} c{r['cpus']} ({r['metric']})"
+            name = name.replace("_", "\\_")
+            f.write(f"{name} & {r['n']} & {r['p50']:.3f} & {r['p95']:.3f} & "
+                    f"{r['iqr']*1000:.0f} & {r['min']:.3f} & {r['max']:.3f} \\\\\n")
+        f.write("\\bottomrule\n\\end{tabular}\n")
 
     # ---- size attribution: fit each mark vs EIF MiB over all trials that
     # share memory/cpus with the most common setting
@@ -162,6 +209,13 @@ def main(path: str) -> None:
         share = f"{a['share_of_slope']*100:.1f}%" if a["share_of_slope"] is not None else "–"
         lines.append(f"| {a['segment']} | {a['fixed_ms']:.0f} | "
                      f"{a['ms_per_mib']:.2f} | {share} |")
+    lines += ["", "## Spread across launches", "",
+              "| config | metric | n | p50 s | p95 s | IQR ms | min s | max s |",
+              "|---|---|---|---|---|---|---|---|"]
+    for r in spread:
+        lines.append(f"| {r['label']} m{r['memory_mib']} c{r['cpus']} | {r['metric']} | "
+                     f"{r['n']} | {r['p50']:.3f} | {r['p95']:.3f} | {r['iqr']*1000:.0f} | "
+                     f"{r['min']:.3f} | {r['max']:.3f} |")
     if order and order[-1] in fits:
         a0, b0, r2 = fits[order[-1]]
         lines += ["", f"End to end: {a0:.3f} s + {b0*1000:.2f} ms/MiB "

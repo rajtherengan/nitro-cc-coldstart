@@ -120,3 +120,65 @@ Compare B against the Python image's time to first secret at 3072 MiB
 (`phases_20261128_2159` / `_2201`: 4.73–4.77 s). Predicted for the slim image:
 plug its EIF size into the formula above. Where it lands off the line is a
 finding too: it means part of the constant depends on what is in the image.
+
+## Review follow-ups
+
+Each run below answers one reviewer concern. Clock alignment now uses five
+probes after the timed path and keeps the tightest (`sync_rtt_ms`,
+`sync_rtt_max_ms` in every row), and every analysis now writes `spread.csv`
+(p50, p95, IQR, min, max per configuration).
+
+**Concern 2: is memory charged in steps?** Probe around the boundaries with the
+two images that bracket the size range:
+
+```bash
+SIZES="256" EXTRA_EIFS=enclave/app_slim_nokms.eif \
+  MEMORY="768,1024,1280,1536,2048,2560" ./scripts/46_coldstart_phases.sh
+```
+The allocator must hold at least 2560 MiB. If nitro-cli refuses a size (for
+example one that is not a whole number of hugepages), the row records the
+refusal, which is itself a finding.
+
+**Concern 3: other instance families.** Provision a second and a third
+instance type that support Nitro Enclaves (for example c7i.2xlarge and a
+Graviton type such as c7g.2xlarge; check the supported-instances list first),
+rebuild every image on that instance, and repeat the size and memory sweeps:
+
+```bash
+./scripts/45_build_padded.sh && ./scripts/47_build_slim.sh
+./scripts/46_coldstart_phases.sh
+SIZES="256" MEMORY="2048,4096,8192" ./scripts/46_coldstart_phases.sh
+```
+
+**Concern 4: uncertainty.** After the sweeps, fit with bootstrap intervals and
+residuals, testing on the slim runs:
+
+```bash
+python3 bench/fit_model.py --fit bench/phases_SIZE.csv,bench/phases_MEMORY.csv \
+  --heldout bench/phases_SLIM.csv --out bench/model_fit
+```
+
+**Concern 5: same functionality.** The slim server now implements the
+aggregation workload (identical outputs to `common/workload.py` on 211 test
+requests, including rounding ties). Compare steady-state latency through the
+gateway; both images must be approved in the key policy:
+
+```bash
+EIF=enclave/app.eif      MEMORY=3072 ./scripts/20_run_enclave.sh   # terminal 1
+python3 bench/latency.py --url http://localhost:8080 --label python  # terminal 2
+EIF=enclave/app_slim.eif MEMORY=1024 ./scripts/20_run_enclave.sh
+python3 bench/latency.py --url http://localhost:8080 --label slim
+```
+Rebuild `app_slim.eif` first (`./scripts/47_build_slim.sh`): the workload
+changes its PCR0.
+
+**Concern 6: attestation allows and denies.**
+
+```bash
+./scripts/48_attestation_checks.sh build     # prints the allow_pcr0s.sh command
+# laptop: ./aws/allow_pcr0s.sh <app PCR0> <slim PCR0>
+./scripts/48_attestation_checks.sh run
+```
+Expected: `app.eif` and `app_slim.eif` RELEASED, `app_slim_mod.eif` and the
+parent DENIED. A check reported as ERROR proves nothing either way; its error
+text is in `bench/attest_<stamp>.md`.

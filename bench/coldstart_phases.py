@@ -13,9 +13,12 @@ mode (so PCRs stay real and KMS still works):
   guest  CLOCK_BOOTTIME inside the enclave, reported by the `boot_info` op in
          enclave/app.py, plus kernel log (/dev/kmsg) markers
 
-The guest clock is mapped onto the host clock with one round trip:
+The guest clock is mapped onto the host clock with round trips:
     guest_zero_host = midpoint(send, recv) - guest_now
-Error is at most half the RTT (well under a millisecond on vsock).
+The guest reads its clock between receiving a probe and replying, so the error
+is at most half that probe's round trip, whatever the processing time.
+--sync-probes probes are sent after the timed path and the shortest is used:
+sync_rtt_ms records it, sync_rtt_max_ms the longest.
 
 Phases written per trial (seconds since t0):
     alloc_print     nitro-cli prints "Start allocating memory"
@@ -80,7 +83,7 @@ COLUMNS = [
     "k_unpack", "k_unpack_alt", "k_free_initrd", "k_run_init",
     "proc_start", "py_start", "imports_done", "listen", "accept",
     "first_secret", "first_reply", "kms_unwrap_ms", "sync_rtt_ms",
-    "kmsg_count",
+    "sync_rtt_max_ms", "sync_probes", "kmsg_count",
 ]
 
 
@@ -211,20 +214,12 @@ def run_trial(args, eif: str, memory: int, cpus: int, want_kmsg: bool):
         marks["accept"] = acc["accept"]
         sock = acc["sock"]
 
-        # Map the guest clock onto ours.
+        # First boot_info: the first reply, and the guest's boot marks.
         ts = now()
         send_frame(sock, {"op": "boot_info", "full_kmsg": want_kmsg})
         bi = recv_frame(sock)
         tr = now()
-        marks["sync_rtt_ms"] = (tr - ts) * 1000
-        gz = (ts + tr) / 2 - bi["now_s"] - t0
-        marks["guest_zero"] = gz
-        for key in ("proc_start_s", "py_start_s", "imports_done_s", "listen_s"):
-            if bi.get(key) is not None:
-                marks[key[:-2]] = gz + bi[key]
-        for text, col in MARKER_COLS.items():
-            if text in bi.get("kmsg_markers", {}):
-                marks[col] = gz + bi["kmsg_markers"][text]
+        probes = [(tr - ts, ts, tr, bi["now_s"])]
         marks["kmsg_count"] = bi.get("kmsg_count")
         if want_kmsg:
             side["kmsg"] = bi.get("kmsg")
@@ -244,6 +239,29 @@ def run_trial(args, eif: str, memory: int, cpus: int, want_kmsg: bool):
             send_frame(sock, {"op": "ping"})
             recv_frame(sock)
             marks["first_reply"] = now() - t0
+
+        # Clock alignment, done after the timed path so it adds nothing to it.
+        # The guest reads its clock between receiving a probe and replying, so
+        # each probe bounds the offset to half its round trip, whatever the
+        # processing time; keep the tightest probe.
+        for _ in range(max(0, args.sync_probes - 1)):
+            a = now()
+            send_frame(sock, {"op": "boot_info"})
+            b = recv_frame(sock)
+            c = now()
+            probes.append((c - a, a, c, b["now_s"]))
+        rtt, a, c, g = min(probes)
+        gz = (a + c) / 2 - g - t0
+        marks["guest_zero"] = gz
+        marks["sync_rtt_ms"] = rtt * 1000
+        marks["sync_rtt_max_ms"] = max(p[0] for p in probes) * 1000
+        marks["sync_probes"] = len(probes)
+        for key in ("proc_start_s", "py_start_s", "imports_done_s", "listen_s"):
+            if bi.get(key) is not None:
+                marks[key[:-2]] = gz + bi[key]
+        for text, col in MARKER_COLS.items():
+            if text in bi.get("kmsg_markers", {}):
+                marks[col] = gz + bi["kmsg_markers"][text]
         sock.close()
         marks["ok"] = 1
     except Exception as e:  # keep the sweep going; record the failure
@@ -277,6 +295,9 @@ def main() -> None:
                     help="seconds idle between terminate and next launch")
     ap.add_argument("--timeout", type=float, default=120.0)
     ap.add_argument("--poll-ms", type=float, default=2.0)
+    ap.add_argument("--sync-probes", type=int, default=5,
+                    help="boot_info round trips for clock alignment, sent after "
+                         "the timed path; the shortest is used")
     ap.add_argument("--seed", type=int, default=20261126)
     ap.add_argument("--kms", action="store_true",
                     help="also time attested KMS unwrap (needs PCR0 in key policy)")

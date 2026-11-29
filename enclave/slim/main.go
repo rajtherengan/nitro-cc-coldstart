@@ -17,6 +17,8 @@ package main
 
 import (
 	"bufio"
+	"crypto/aes"
+	"crypto/cipher"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -259,6 +261,93 @@ func sendFrame(w io.Writer, v any) error {
 	return err
 }
 
+// --------------------------------------------------------------- workload ---
+// Port of common/workload.py. Kept functionally identical so a latency
+// comparison against the Python image measures the runtime, not the work.
+
+type record struct {
+	Hba1c *float64 `json:"hba1c"`
+}
+
+// Python's round(x, n): correctly rounded decimal, ties to even on the exact
+// binary value. strconv.FormatFloat rounds the same way.
+func pyRound(x float64, n int) float64 {
+	v, _ := strconv.ParseFloat(strconv.FormatFloat(x, 'f', n, 64), 64)
+	return v
+}
+
+func unseal(key []byte, env map[string]any) ([]record, error) {
+	nb, _ := env["nonce"].(string)
+	cb, _ := env["ct"].(string)
+	nonce, err := base64.StdEncoding.DecodeString(nb)
+	if err != nil {
+		return nil, fmt.Errorf("nonce: %w", err)
+	}
+	ct, err := base64.StdEncoding.DecodeString(cb)
+	if err != nil {
+		return nil, fmt.Errorf("ct: %w", err)
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	pt, err := gcm.Open(nil, nonce, ct, nil)
+	if err != nil {
+		return nil, fmt.Errorf("decrypt: %w", err)
+	}
+	var recs []record
+	if err := json.Unmarshal(pt, &recs); err != nil {
+		return nil, fmt.Errorf("records: %w", err)
+	}
+	return recs, nil
+}
+
+func aggregate(recs []record) (map[string]any, error) {
+	n := len(recs)
+	if n == 0 {
+		return map[string]any{"n": 0, "mean_hba1c": nil, "pct_above_6_5": nil}, nil
+	}
+	sum, above := 0.0, 0
+	for i, r := range recs {
+		if r.Hba1c == nil {
+			return nil, fmt.Errorf("record %d has no hba1c", i)
+		}
+		sum += *r.Hba1c
+		if *r.Hba1c > 6.5 {
+			above++
+		}
+	}
+	return map[string]any{
+		"n":             n,
+		"mean_hba1c":    pyRound(sum/float64(n), 4),
+		"pct_above_6_5": pyRound(100*float64(above)/float64(n), 2),
+	}, nil
+}
+
+func handle(key []byte, req map[string]any) map[string]any {
+	if op, _ := req["op"].(string); op == "ping" {
+		return map[string]any{"ok": true, "op": "ping"}
+	}
+	env, ok := req["envelope"].(map[string]any)
+	if !ok {
+		return map[string]any{"ok": false, "error": "missing envelope"}
+	}
+	recs, err := unseal(key, env)
+	if err != nil {
+		return map[string]any{"ok": false, "error": err.Error()}
+	}
+	res, err := aggregate(recs)
+	if err != nil {
+		return map[string]any{"ok": false, "error": err.Error()}
+	}
+	res["ok"] = true
+	return res
+}
+
 // ---------------------------------------------------------------- serving ---
 
 func serve(conn io.ReadWriteCloser) {
@@ -297,11 +386,13 @@ func serve(conn io.ReadWriteCloser) {
 			switch {
 			case !ready:
 				resp = map[string]any{"ok": false, "error": "not initialized"}
-			case op == "ping":
-				resp = map[string]any{"ok": true, "op": "ping"}
 			default:
-				resp = map[string]any{"ok": false,
-					"error": "slim image implements boot_info, init and ping only"}
+				t0 := time.Now()
+				mu.Lock()
+				key := dataKey
+				mu.Unlock()
+				resp = handle(key, req)
+				resp["service_us"] = float64(time.Since(t0).Nanoseconds()/100) / 10
 			}
 		}
 		if err := sendFrame(conn, resp); err != nil {

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Launch the enclave + the KMS vsock proxy + the parent gateway.
+#   EIF=enclave/app_slim.eif MEMORY=1024 ./scripts/20_run_enclave.sh   (default: app.eif, 3072)
 #
 # DEBUG NOTE: --debug-mode gives you `nitro-cli console` but ZEROES ALL PCRs.
 # Your KMS policy will then reject the enclave. Debug and attest are mutually
@@ -14,9 +15,9 @@ EXTRA=""
 nitro-cli terminate-enclave --all >/dev/null 2>&1 || true
 
 nitro-cli run-enclave \
-    --eif-path enclave/app.eif \
+    --eif-path "${EIF:-enclave/app.eif}" \
     --cpu-count 2 \
-    --memory 3072 \
+    --memory "${MEMORY:-3072}" \
     --enclave-cid 16 \
     $EXTRA
 
