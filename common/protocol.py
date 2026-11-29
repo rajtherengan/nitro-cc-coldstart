@@ -51,6 +51,19 @@ def recv_frame(sock: socket.socket) -> dict:
     return json.loads(_recv_exact(sock, length))
 
 
+def recv_frame_timed(sock: socket.socket) -> tuple[dict, float]:
+    """recv_frame(), plus the time spent JSON-decoding the frame (us).
+    Network wait is excluded: the clock starts once all bytes are in."""
+    import time
+    (length,) = _HDR.unpack(_recv_exact(sock, _HDR.size))
+    if length > MAX_FRAME:
+        raise ValueError(f"frame too large: {length}")
+    raw = _recv_exact(sock, length)
+    t0 = time.perf_counter()
+    obj = json.loads(raw)
+    return obj, (time.perf_counter() - t0) * 1e6
+
+
 # --------------------------------------------------------------------------- #
 # sockets
 # --------------------------------------------------------------------------- #

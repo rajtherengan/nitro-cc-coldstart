@@ -232,22 +232,28 @@ func errTail(s string) string {
 
 // ----------------------------------------------------------------- frames ---
 
-func recvFrame(r io.Reader) (map[string]any, error) {
+// recvFrame returns the decoded frame and the time spent JSON-decoding it
+// (microseconds); network wait is excluded.
+func recvFrame(r io.Reader) (map[string]any, float64, error) {
 	var hdr [4]byte
 	if _, err := io.ReadFull(r, hdr[:]); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	n := binary.BigEndian.Uint32(hdr[:])
 	if n > maxFrame {
-		return nil, fmt.Errorf("frame too large: %d", n)
+		return nil, 0, fmt.Errorf("frame too large: %d", n)
 	}
 	body := make([]byte, n)
 	if _, err := io.ReadFull(r, body); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
+	t0 := time.Now()
 	var m map[string]any
-	return m, json.Unmarshal(body, &m)
+	err := json.Unmarshal(body, &m)
+	return m, us(time.Since(t0)), err
 }
+
+func us(d time.Duration) float64 { return float64(d.Nanoseconds()/100) / 10 }
 
 func sendFrame(w io.Writer, v any) error {
 	body, err := json.Marshal(v)
@@ -276,34 +282,43 @@ func pyRound(x float64, n int) float64 {
 	return v
 }
 
-func unseal(key []byte, env map[string]any) ([]record, error) {
+// unseal returns the records and the time of each stage (microseconds), with
+// the same stage boundaries as common/workload.handle_staged.
+func unseal(key []byte, env map[string]any) ([]record, map[string]any, error) {
+	st := map[string]any{}
+	t0 := time.Now()
 	nb, _ := env["nonce"].(string)
 	cb, _ := env["ct"].(string)
 	nonce, err := base64.StdEncoding.DecodeString(nb)
 	if err != nil {
-		return nil, fmt.Errorf("nonce: %w", err)
+		return nil, nil, fmt.Errorf("nonce: %w", err)
 	}
 	ct, err := base64.StdEncoding.DecodeString(cb)
 	if err != nil {
-		return nil, fmt.Errorf("ct: %w", err)
+		return nil, nil, fmt.Errorf("ct: %w", err)
 	}
+	t1 := time.Now()
+	st["b64_us"] = us(t1.Sub(t0))
 	block, err := aes.NewCipher(key)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	gcm, err := cipher.NewGCM(block)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	pt, err := gcm.Open(nil, nonce, ct, nil)
 	if err != nil {
-		return nil, fmt.Errorf("decrypt: %w", err)
+		return nil, nil, fmt.Errorf("decrypt: %w", err)
 	}
+	t2 := time.Now()
+	st["decrypt_us"] = us(t2.Sub(t1))
 	var recs []record
 	if err := json.Unmarshal(pt, &recs); err != nil {
-		return nil, fmt.Errorf("records: %w", err)
+		return nil, nil, fmt.Errorf("records: %w", err)
 	}
-	return recs, nil
+	st["records_decode_us"] = us(time.Since(t2))
+	return recs, st, nil
 }
 
 func aggregate(recs []record) (map[string]any, error) {
@@ -336,15 +351,18 @@ func handle(key []byte, req map[string]any) map[string]any {
 	if !ok {
 		return map[string]any{"ok": false, "error": "missing envelope"}
 	}
-	recs, err := unseal(key, env)
+	recs, st, err := unseal(key, env)
 	if err != nil {
 		return map[string]any{"ok": false, "error": err.Error()}
 	}
+	t3 := time.Now()
 	res, err := aggregate(recs)
 	if err != nil {
 		return map[string]any{"ok": false, "error": err.Error()}
 	}
+	st["aggregate_us"] = us(time.Since(t3))
 	res["ok"] = true
+	res["stages_us"] = st
 	return res
 }
 
@@ -354,7 +372,7 @@ func serve(conn io.ReadWriteCloser) {
 	defer conn.Close()
 	r := bufio.NewReader(conn)
 	for {
-		req, err := recvFrame(r)
+		req, frameUs, err := recvFrame(r)
 		if err != nil {
 			return
 		}
@@ -392,7 +410,10 @@ func serve(conn io.ReadWriteCloser) {
 				key := dataKey
 				mu.Unlock()
 				resp = handle(key, req)
-				resp["service_us"] = float64(time.Since(t0).Nanoseconds()/100) / 10
+				resp["service_us"] = us(time.Since(t0))
+				if st, ok := resp["stages_us"].(map[string]any); ok {
+					st["frame_decode_us"] = frameUs
+				}
 			}
 		}
 		if err := sendFrame(conn, resp); err != nil {

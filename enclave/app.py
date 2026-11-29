@@ -36,8 +36,8 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from common.protocol import listen_socket, recv_frame, send_frame  # noqa: E402
-from common.workload import handle  # noqa: E402
+from common.protocol import listen_socket, recv_frame_timed, send_frame  # noqa: E402
+from common.workload import handle_staged  # noqa: E402
 
 REGION = os.environ.get("AWS_REGION", "us-east-1")
 KMS_PROXY_PORT = os.environ.get("KMS_PROXY_PORT", "8000")
@@ -173,7 +173,7 @@ def serve_connection(conn: socket.socket) -> None:
     a full vsock handshake to every measurement -- don't."""
     try:
         while True:
-            req = recv_frame(conn)
+            req, frame_us = recv_frame_timed(conn)
             t0 = time.perf_counter()
 
             if req.get("op") == "init":
@@ -201,10 +201,13 @@ def serve_connection(conn: socket.socket) -> None:
                 send_frame(conn, {"ok": False, "error": "not initialized"})
                 continue
 
-            resp = handle(_state["data_key"], req)
+            resp, stages = handle_staged(_state["data_key"], req)
             # Server-side service time, excluding transport. Subtract this from
             # the client-observed number to isolate vsock cost.
             resp["service_us"] = round((time.perf_counter() - t0) * 1e6, 1)
+            if stages:
+                stages["frame_decode_us"] = round(frame_us, 1)
+                resp["stages_us"] = stages
             send_frame(conn, resp)
     except (ConnectionError, OSError):
         pass

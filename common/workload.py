@@ -64,6 +64,32 @@ def handle(data_key: bytes, request: dict) -> dict:
     return {"ok": True, **{k: result[k] for k in RELEASE_FIELDS}}
 
 
+def handle_staged(data_key: bytes, request: dict) -> tuple[dict, dict]:
+    """handle(), plus the time of each stage in microseconds.
+
+    Same result as handle(); used by enclave/app.py so steady-state cost can be
+    attributed to stages (base64, AES-GCM, record decoding, aggregation)."""
+    import time
+    if request.get("op") == "ping":
+        return {"ok": True, "op": "ping"}, {}
+    pc = time.perf_counter
+    env = request["envelope"]
+    t0 = pc()
+    nonce = base64.b64decode(env["nonce"])
+    ct = base64.b64decode(env["ct"])
+    t1 = pc()
+    pt = AESGCM(data_key).decrypt(nonce, ct, None)
+    t2 = pc()
+    records = json.loads(pt)
+    t3 = pc()
+    result = aggregate(records)
+    t4 = pc()
+    stages = {"b64_us": (t1 - t0) * 1e6, "decrypt_us": (t2 - t1) * 1e6,
+              "records_decode_us": (t3 - t2) * 1e6, "aggregate_us": (t4 - t3) * 1e6}
+    return ({"ok": True, **{k: result[k] for k in RELEASE_FIELDS}},
+            {k: round(v, 1) for k, v in stages.items()})
+
+
 def synthetic_records(n: int) -> list[dict]:
     return [
         {"patient": f"P-{i:06d}", "hba1c": 4.0 + (i % 55) / 10, "age": 30 + i % 50}

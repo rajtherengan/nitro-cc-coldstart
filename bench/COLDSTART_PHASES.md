@@ -182,3 +182,36 @@ changes its PCR0.
 Expected: `app.eif` and `app_slim.eif` RELEASED, `app_slim_mod.eif` and the
 parent DENIED. A check reported as ERROR proves nothing either way; its error
 text is in `bench/attest_<stamp>.md`.
+
+## Second review round
+
+**Stage timing.** Both servers now return `stages_us` with every aggregation
+reply: `frame_decode` (JSON-decoding the request frame), `b64`, `decrypt`
+(AES-GCM), `records_decode` (JSON-decoding the records) and `aggregate`.
+Results are unchanged (211-request equivalence test re-run). Both images get
+new PCR0 values: rebuild and re-approve them.
+
+**Steady state, repeated and unconfounded.** `bench/steady_paired.py` runs
+Python and slim at 1 and 3 GiB, 10 randomized rounds, directly over vsock. Per
+run: time to key, a 10,000-request batch timed from launch (T(N) measured),
+then p50/p99/throughput/stage times per payload size. The summary gives 95%
+intervals over runs, paired slim-minus-Python differences and the break-even
+from measured throughput.
+
+```bash
+export DATA_KEY_B64=$(cat kms/plaintext_key.b64)
+python3 bench/steady_paired.py --images enclave/app.eif,enclave/app_slim.eif \
+  --memory 1024,3072 --rounds 10
+```
+
+**Key release with more launches.**
+
+```bash
+SIZES="" EXTRA_EIFS=enclave/app.eif,enclave/app_slim.eif MEMORY="1024,3072" \
+  KMS=1 TRIALS=50 ./scripts/46_coldstart_phases.sh
+```
+
+**Second instance family.** `aws/launch_extra_instance.sh <type>` starts an
+enclave-enabled instance reusing the stack. On it, rebuild all images and run
+the size sweep, the memory-boundary sweep and the slim comparison; terminate
+with `--terminate <type>`.
