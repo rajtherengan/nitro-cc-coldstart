@@ -1,0 +1,34 @@
+[
+ {
+  "check": "enclave/app.eif",
+  "pcr0": "f4197448808e6fb700bb60952de4c08a04ce4f51339648727bc4c6b105939b7bd7889c1829da73a42dd9c0f244903cb1",
+  "expected": "RELEASED",
+  "observed": "RELEASED",
+  "pass": true,
+  "detail": ""
+ },
+ {
+  "check": "enclave/app_slim.eif",
+  "pcr0": "9ef1196f4fb13e28947970f22bd05511adfc92dfe9660036b41b15e34dec60e9d770f545ac3e928f214543aecbd95e1c",
+  "expected": "RELEASED",
+  "observed": "RELEASED",
+  "pass": true,
+  "detail": ""
+ },
+ {
+  "check": "enclave/app_slim_mod.eif",
+  "pcr0": "0b7d8be8c4e56244b1204d4b056b8ba0108b1bff92bee5e91b42a4ff2aee25dae38bc625bff3a81bf210b293d9c4b541",
+  "expected": "DENIED",
+  "observed": "ERROR",
+  "pass": false,
+  "detail": "04fbdacb7944cc9772874e5e41e6ee1ca3cf27e94d4a046c04a83bade95 | AWS4-HMAC-SHA256 | 20261129T185247Z | 20261129/us-east-1/kms/aws4_request | 1128e466ace1336ee37d593972e3d381c95f3062e9b0a0b530325d2ac3ac2691 | AWS4-HMAC-SHA256 Credential=ASIAREDACTED00000000/20261129/us-east-1/kms/aws4_request, SignedHeaders=content-length;content-type;host;x-amz-content-sha256;x-amz-date;x-amz-security-token;x-amz-target, Signature=613985209bb1d2e274272598da13aef654b05196f442b94a8891bc94461d1790 | Got non-200 answer from KMS: 400 | Could not read response from KMS | Could not decrypt ciphertext | Could not decrypt"
+ },
+ {
+  "check": "parent instance, no attestation",
+  "pcr0": "",
+  "expected": "DENIED",
+  "observed": "DENIED",
+  "pass": true,
+  "detail": "ror occurred (AccessDeniedException) when calling the Decrypt operation: User: arn:aws:sts::988368039992:assumed-role/nitro-cc-role/i-0dd692bee0577cba9 is not authorized to perform: kms:Decrypt on resource: arn:aws:kms:us-east-1:988368039992:key/d467fbd9-39e3-4490-b811-c4df786ee10a because no resource-based policy allows the kms:Decrypt action. Go to https://us-east-1.console.aws.amazon.com/iam/home?region=us-east-1#/authorization-details/10qvjw161t2qcebvgm7uuaeos for complete details, or call the GetRequestAuthorizationDetails API with the following authorization id: 10qvjw161t2qcebvgm7uuaeos"
+ }
+]

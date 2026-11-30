@@ -1,0 +1,10 @@
+[
+ {
+  "check": "enclave/app_slim_mod.eif",
+  "pcr0": "0b7d8be8c4e56244b1204d4b056b8ba0108b1bff92bee5e91b42a4ff2aee25dae38bc625bff3a81bf210b293d9c4b541",
+  "expected": "RELEASED",
+  "observed": "RELEASED",
+  "pass": true,
+  "detail": ""
+ }
+]

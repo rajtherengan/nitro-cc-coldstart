@@ -1,0 +1,4 @@
+coef,meaning,unit,estimate,ci95_low,ci95_high
+c,constant,s,0.3773,0.3538,0.3989
+a,per MiB of EIF,ms,10.6514,10.6125,10.7041
+b,per GiB of memory,s,0.3678,0.3639,0.3724

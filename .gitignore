@@ -11,3 +11,8 @@ enclave/bin/*
 !enclave/bin/.gitkeep
 __pycache__/
 *.pyc
+aws/.stack*
+aws/*.pem
+kms/plaintext_key.b64
+kms/*.key
+*.bak

@@ -1,0 +1,13 @@
+{
+ "transport": "vsock",
+ "concurrency": 8,
+ "requests": 1000,
+ "warmup": 100,
+ "batch": 50000,
+ "batch_records": 1000,
+ "rounds": 10,
+ "configs": [
+  "app m3072",
+  "app_slim m1024"
+ ]
+}

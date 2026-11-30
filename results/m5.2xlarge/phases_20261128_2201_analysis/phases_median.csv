@@ -1,0 +1,2 @@
+label,eif_mib,memory_mib,cpus,n,alloc_print,started_print,guest_zero,k_unpack,k_free_initrd,cli_return,proc_start,py_start,imports_done,listen,accept,first_secret,first_reply
+app,183.0,3072,2,10,0.0061,0.6636,3.7703,3.846,4.2213,4.326,4.3303,4.3446,4.3713,4.3717,4.3732,4.7738,4.7747
