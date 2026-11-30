@@ -168,7 +168,8 @@ def poll_accept(args, t0: float, deadline: float, out: dict) -> None:
             time.sleep(args.poll_ms / 1000)
             continue
         out["accept"] = now() - t0
-        out["sock"] = s
+        s.settimeout(args.io_timeout)   # the short connect timeout must not
+        out["sock"] = s                 # carry over to KMS calls on this socket
         return
 
 
@@ -302,6 +303,8 @@ def main() -> None:
                     help="seconds idle between terminate and next launch")
     ap.add_argument("--timeout", type=float, default=120.0)
     ap.add_argument("--poll-ms", type=float, default=2.0)
+    ap.add_argument("--io-timeout", type=float, default=30.0,
+                    help="timeout of requests on the connected socket (s)")
     ap.add_argument("--connect-timeout", type=float, default=0.05,
                     help="timeout of each connect attempt while polling (s); "
                          "see poll_accept")
