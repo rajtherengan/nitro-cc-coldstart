@@ -153,10 +153,17 @@ def connect(args, timeout: float) -> socket.socket:
 
 def poll_accept(args, t0: float, deadline: float, out: dict) -> None:
     """Runs alongside nitro-cli, so `accept` is not bounded below by when the
-    CLI happens to return."""
+    CLI happens to return.
+
+    The connect timeout must be short. A vsock connect issued before the
+    enclave's CID exists does not fail fast: it blocks for the full timeout.
+    With the earlier 1.0 s timeout the first attempt (made at t0) blocked until
+    t0 + 1.0 s, so every enclave that listened sooner was recorded at ~1.005 s.
+    Once the CID exists, a connect to a port nobody listens on fails at once,
+    so a short timeout costs nothing."""
     while now() < deadline:
         try:
-            s = connect(args, timeout=1.0)
+            s = connect(args, timeout=args.connect_timeout)
         except OSError:
             time.sleep(args.poll_ms / 1000)
             continue
@@ -295,6 +302,9 @@ def main() -> None:
                     help="seconds idle between terminate and next launch")
     ap.add_argument("--timeout", type=float, default=120.0)
     ap.add_argument("--poll-ms", type=float, default=2.0)
+    ap.add_argument("--connect-timeout", type=float, default=0.05,
+                    help="timeout of each connect attempt while polling (s); "
+                         "see poll_accept")
     ap.add_argument("--sync-probes", type=int, default=5,
                     help="boot_info round trips for clock alignment, sent after "
                          "the timed path; the shortest is used")

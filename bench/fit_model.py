@@ -2,12 +2,19 @@
 """
 Fit the cold-start cost model with uncertainty, and test it on held-out runs.
 
-    T = c + a * EIF_MiB + b * M_eff_GiB,   M_eff = max(memory_GiB, floor)
+    T = c + a * EIF_MiB + b * M_eff_GiB
+    M_eff = ceil(memory_GiB)              (--mem ceil, default: whole-GiB steps)
+    M_eff = max(memory_GiB, floor)        (--mem linear)
 
     python3 bench/fit_model.py \
         --fit  bench/phases_SIZE.csv,bench/phases_MEMORY.csv \
         --heldout bench/phases_SLIM.csv \
-        [--metric first_reply] [--floor 1.0] [--boot 2000] [--out bench/model_fit]
+        [--metric first_reply] [--mem ceil] [--unclamp] [--boot 2000] [--out bench/model_fit]
+
+--unclamp corrects runs recorded with the 1.0 s connect timeout of earlier
+harness versions (see coldstart_phases.poll_accept): where the parent's first
+connect came more than 20 ms after the guest reported listening, the excess
+over a 2 ms connect is removed from accept and everything after it.
 
 The point fit uses configuration medians (as in the paper). Uncertainty comes
 from a bootstrap over launches: each replicate resamples the launches of every
@@ -31,20 +38,38 @@ from collections import defaultdict
 import numpy as np
 
 
-def load(paths: str, metric: str):
+AFTER_ACCEPT = {"accept", "first_secret", "first_reply"}
+CLAMP_GAP, CONNECT = 0.020, 0.002
+UNCLAMPED = 0
+
+
+def load(paths: str, metric: str, unclamp: bool = False):
     """{(label, eif_mib, memory_mib): [values]} over the given CSVs."""
+    global UNCLAMPED
     groups = defaultdict(list)
     for p in [x for x in paths.split(",") if x]:
         for r in csv.DictReader(open(p)):
             if r.get("ok") != "1" or not r.get(metric):
                 continue
             key = (r["label"], float(r["eif_mib"]), int(r["memory_mib"]))
-            groups[key].append(float(r[metric]))
+            v = float(r[metric])
+            if unclamp and metric in AFTER_ACCEPT and r.get("listen") and r.get("accept"):
+                gap = float(r["accept"]) - float(r["listen"])
+                if gap > CLAMP_GAP:
+                    v -= gap - CONNECT
+                    UNCLAMPED += 1
+            groups[key].append(v)
     return groups
 
 
+MEM = "ceil"
+
+
 def design(keys, floor):
-    return np.array([[1.0, s, max(m / 1024, floor)] for _, s, m in keys])
+    def m_eff(m):
+        g = m / 1024
+        return float(np.ceil(g - 1e-9)) if MEM == "ceil" else max(g, floor)
+    return np.array([[1.0, s, m_eff(m)] for _, s, m in keys])
 
 
 def fit(keys, y, floor):
@@ -61,12 +86,18 @@ def main() -> None:
     ap.add_argument("--metric", default="first_reply")
     ap.add_argument("--floor", type=float, default=1.0,
                     help="memory floor in GiB used for M_eff (0 = none)")
+    ap.add_argument("--mem", choices=["ceil", "linear"], default="ceil",
+                    help="memory term: whole GiB rounded up (default) or linear")
+    ap.add_argument("--unclamp", action="store_true",
+                    help="correct the 1.0 s connect-timeout floor of older runs")
     ap.add_argument("--boot", type=int, default=2000)
     ap.add_argument("--seed", type=int, default=20261129)
     ap.add_argument("--out", default="bench/model_fit")
     args = ap.parse_args()
+    global MEM
+    MEM = args.mem
 
-    g = load(args.fit, args.metric)
+    g = load(args.fit, args.metric, args.unclamp)
     if len(g) < 3:
         sys.exit("need at least 3 configurations to fit 3 coefficients")
     keys = sorted(g)
@@ -100,7 +131,7 @@ def main() -> None:
         f.write("\\bottomrule\n\\end{tabular}\n")
 
     # ---- held-out
-    hg = load(args.heldout, args.metric) if args.heldout else {}
+    hg = load(args.heldout, args.metric, args.unclamp) if args.heldout else {}
     held = []
     for k in sorted(hg):
         p = float((design([k], args.floor) @ coef)[0])
@@ -151,7 +182,9 @@ def main() -> None:
     resid_ms = (y - pred) * 1000
     L = [f"# Cold-start model ({args.metric})", "",
          f"Fitted on {len(keys)} configurations, {sum(len(v) for v in g.values())} launches; "
-         f"M_eff = max(M, {args.floor}) GiB; {args.boot} bootstrap replicates.", "",
+         + (f"M_eff = ceil(M) GiB; " if MEM == "ceil" else f"M_eff = max(M, {args.floor}) GiB; ")
+         + f"{args.boot} bootstrap replicates."
+         + (f" {UNCLAMPED} launches corrected for the connect-timeout floor." if args.unclamp else ""), "",
          "| coefficient | estimate | 95% CI |", "|---|---|---|"]
     for (sym, meaning, unit, scale), v, l, h in zip(names, coef, lo, hi):
         L.append(f"| {meaning} ({unit}) | {v*scale:.3f} | [{l*scale:.3f}, {h*scale:.3f}] |")

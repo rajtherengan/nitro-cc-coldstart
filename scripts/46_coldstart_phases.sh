@@ -31,6 +31,8 @@ for N in $SIZES; do EIFS="${EIFS:+$EIFS,}enclave/app_pad${N}.eif"; done
     echo "nitro_cli: $(nitro-cli --version 2>/dev/null || echo unknown)"
     echo "allocator:"; sed 's/^/  /' /etc/nitro_enclaves/allocator.yaml
     echo "hugepages:"; grep -i huge /proc/meminfo | sed 's/^/  /'
+    echo "cpu_model: $(lscpu | sed -n 's/^Model name: *//p' | head -1)"
+    echo "hugepages_1g: $(cat /sys/kernel/mm/hugepages/hugepages-1048576kB/nr_hugepages 2>/dev/null || echo n/a)"
     echo "git_commit: $(git rev-parse --short HEAD 2>/dev/null || echo none)"
     echo "eifs: $EIFS"; echo "memory: $MEMORY"; echo "cpus: $CPUS"; echo "trials: $TRIALS"
 } > "bench/phases_${STAMP}.env.txt"
