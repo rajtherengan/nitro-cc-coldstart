@@ -27,10 +27,15 @@ import (
 	"io"
 	"net"
 	"os"
+	"math"
 	"os/exec"
+	"runtime"
+	"runtime/debug"
+	"runtime/metrics"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -361,9 +366,182 @@ func handle(key []byte, req map[string]any) map[string]any {
 		return map[string]any{"ok": false, "error": err.Error()}
 	}
 	st["aggregate_us"] = us(time.Since(t3))
+	handled.Add(1)
 	res["ok"] = true
 	res["stages_us"] = st
 	return res
+}
+
+// -------------------------------------------------------- runtime metrics ---
+// rt_reset starts a measurement window; rt_stats returns what the Go runtime
+// did since then (GC pauses, allocations per request, CPU split, scheduling
+// latency). set_gc changes GOGC / the soft memory limit at run time, so the
+// effect of GC on tail latency can be tested without rebuilding the image
+// (which would change PCR0).
+
+var handled atomic.Int64
+
+var rtNames = []string{
+	"/gc/cycles/total:gc-cycles",
+	"/gc/heap/allocs:bytes",
+	"/gc/heap/allocs:objects",
+	"/cpu/classes/gc/total:cpu-seconds",
+	"/cpu/classes/user:cpu-seconds",
+	"/cpu/classes/idle:cpu-seconds",
+	"/cpu/classes/total:cpu-seconds",
+	"/sched/pauses/total/gc:seconds", // Go 1.22+
+	"/gc/pauses:seconds",             // older name, same data
+	"/sched/latencies:seconds",
+}
+
+type rtSnap struct {
+	vals map[string]metrics.Value
+	reqs int64
+	t    time.Time
+}
+
+var (
+	rtMu   sync.Mutex
+	rtBase *rtSnap
+)
+
+func readRT() *rtSnap {
+	have := map[string]bool{}
+	for _, d := range metrics.All() {
+		have[d.Name] = true
+	}
+	var samples []metrics.Sample
+	for _, n := range rtNames {
+		if have[n] {
+			samples = append(samples, metrics.Sample{Name: n})
+		}
+	}
+	metrics.Read(samples)
+	snap := &rtSnap{vals: map[string]metrics.Value{}, reqs: handled.Load(), t: time.Now()}
+	for _, sm := range samples {
+		snap.vals[sm.Name] = sm.Value
+	}
+	return snap
+}
+
+func scalar(v metrics.Value) float64 {
+	switch v.Kind() {
+	case metrics.KindUint64:
+		return float64(v.Uint64())
+	case metrics.KindFloat64:
+		return v.Float64()
+	}
+	return 0
+}
+
+// histDiff summarises the histogram of events between two snapshots:
+// count, p50, p99 and max, each as the upper bound of its bucket (seconds).
+func histDiff(a, b metrics.Value) map[string]any {
+	ha, hb := a.Float64Histogram(), b.Float64Histogram()
+	if len(ha.Counts) != len(hb.Counts) {
+		return nil
+	}
+	diff := make([]uint64, len(hb.Counts))
+	var total uint64
+	for i := range hb.Counts {
+		diff[i] = hb.Counts[i] - ha.Counts[i]
+		total += diff[i]
+	}
+	upper := func(i int) float64 {
+		u := hb.Buckets[i+1]
+		if math.IsInf(u, 1) {
+			return hb.Buckets[i]
+		}
+		return u
+	}
+	q := func(p float64) float64 {
+		if total == 0 {
+			return 0
+		}
+		target := uint64(math.Ceil(p * float64(total)))
+		var c uint64
+		for i, n := range diff {
+			c += n
+			if c >= target {
+				return upper(i)
+			}
+		}
+		return 0
+	}
+	mx := 0.0
+	for i := len(diff) - 1; i >= 0; i-- {
+		if diff[i] > 0 {
+			mx = upper(i)
+			break
+		}
+	}
+	return map[string]any{"count": total, "p50_ms": q(0.5) * 1000,
+		"p99_ms": q(0.99) * 1000, "max_ms": mx * 1000}
+}
+
+func rtStats() map[string]any {
+	rtMu.Lock()
+	base := rtBase
+	rtMu.Unlock()
+	if base == nil {
+		return map[string]any{"ok": false, "error": "rt_reset first"}
+	}
+	now := readRT()
+	d := func(n string) float64 {
+		a, okA := base.vals[n]
+		b, okB := now.vals[n]
+		if !okA || !okB {
+			return math.NaN()
+		}
+		return scalar(b) - scalar(a)
+	}
+	reqs := now.reqs - base.reqs
+	out := map[string]any{"ok": true, "requests": reqs,
+		"elapsed_s": now.t.Sub(base.t).Seconds(), "gomaxprocs": runtime.GOMAXPROCS(0),
+		"gogc": currentGOGC}
+	perReq := func(x float64) any {
+		if reqs == 0 || math.IsNaN(x) {
+			return nil
+		}
+		return x / float64(reqs)
+	}
+	out["gc_cycles"] = d("/gc/cycles/total:gc-cycles")
+	out["alloc_bytes_per_req"] = perReq(d("/gc/heap/allocs:bytes"))
+	out["alloc_objects_per_req"] = perReq(d("/gc/heap/allocs:objects"))
+	gc, user, idle, tot := d("/cpu/classes/gc/total:cpu-seconds"),
+		d("/cpu/classes/user:cpu-seconds"), d("/cpu/classes/idle:cpu-seconds"),
+		d("/cpu/classes/total:cpu-seconds")
+	out["cpu_s"] = map[string]any{"gc": gc, "user": user, "idle": idle, "total": tot}
+	if tot > 0 {
+		out["gc_cpu_fraction"] = gc / tot
+		out["busy_fraction"] = (tot - idle) / tot
+	}
+	for _, n := range []string{"/sched/pauses/total/gc:seconds", "/gc/pauses:seconds"} {
+		if a, ok := base.vals[n]; ok {
+			out["gc_pauses"] = histDiff(a, now.vals[n])
+			break
+		}
+	}
+	if a, ok := base.vals["/sched/latencies:seconds"]; ok {
+		out["sched_latency"] = histDiff(a, now.vals["/sched/latencies:seconds"])
+	}
+	return out
+}
+
+var currentGOGC = 100
+
+func setGC(req map[string]any) map[string]any {
+	if v, ok := req["gogc"].(float64); ok {
+		currentGOGC = int(v)
+		debug.SetGCPercent(int(v)) // -1 turns GC off
+	}
+	limit := int64(math.MaxInt64)
+	if v, ok := req["mem_limit_mib"].(float64); ok && v > 0 {
+		limit = int64(v) << 20
+	}
+	debug.SetMemoryLimit(limit)
+	runtime.GC()
+	return map[string]any{"ok": true, "gogc": currentGOGC, "mem_limit_bytes": limit}
 }
 
 // ---------------------------------------------------------------- serving ---
@@ -379,6 +557,15 @@ func serve(conn io.ReadWriteCloser) {
 		op, _ := req["op"].(string)
 		var resp map[string]any
 		switch op {
+		case "rt_reset":
+			rtMu.Lock()
+			rtBase = readRT()
+			rtMu.Unlock()
+			resp = map[string]any{"ok": true}
+		case "rt_stats":
+			resp = rtStats()
+		case "set_gc":
+			resp = setGC(req)
 		case "boot_info":
 			full, _ := req["full_kmsg"].(bool)
 			resp = bootInfo(full)

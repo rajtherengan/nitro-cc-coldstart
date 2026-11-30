@@ -215,3 +215,28 @@ SIZES="" EXTRA_EIFS=enclave/app.eif,enclave/app_slim.eif MEMORY="1024,3072" \
 enclave-enabled instance reusing the stack. On it, rebuild all images and run
 the size sweep, the memory-boundary sweep and the slim comparison; terminate
 with `--terminate <type>`.
+
+## Third review round
+
+**Go tail latency.** The slim server answers `rt_reset` / `rt_stats` (Go
+runtime metrics over a window: GC pause histogram, scheduling latency,
+allocations per request, GC CPU share) and `set_gc` (GOGC and soft memory
+limit at run time, no rebuild). `steady_paired.py --gogc 100,400,off` runs the
+slim server under each setting and reports the metrics next to p99; if p99
+does not move when GC is reduced or off, GC is not the cause.
+
+**Break-even beyond the crossover.** `--batch 50000` times every completion up
+to 50,000 requests from launch; the summary gives T(N) with 95% intervals at
+1k-50k, paired slim-minus-Python differences per round, how many rounds the
+slim image finished first, and N* computed per round from that round's own
+ready time and throughput.
+
+**Measurement boundaries.** `--transport vsock` (enclave + transport, used for
+stage analysis) and `--transport gateway` (end to end through the parent's
+HTTP gateway, as in an application). In-enclave processing is `service_us`
+and `stages_us` in either mode.
+
+**Cross-instance replication.** On an instance from
+`aws/launch_extra_instance.sh`: `scripts/49_cross_instance.sh build | boot |
+kms | fit` runs the targeted set (size 175-687 MiB, memory 1-8 GiB,
+granularity 1024-2560 MiB, slim vs Python) and fits the model there.
