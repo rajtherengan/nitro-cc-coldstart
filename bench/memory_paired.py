@@ -50,7 +50,8 @@ def main() -> None:
 
     runs = defaultdict(dict)  # (config, records) -> {(round, mem): row}
     for r in csv.DictReader(open(args.csv)):
-        key = (r["config"], int(r["records"]))
+        # runs before 30 Nov 03:00 named the column "image"; later ones "config"
+        key = (r.get("config") or r.get("image"), int(r["records"]))
         runs[key][(int(r["round"]), int(r["memory_mib"]))] = r
 
     print(f"# Memory effect: {args.high} MiB minus {args.low} MiB, paired by round\n")
