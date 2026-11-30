@@ -232,3 +232,79 @@ down and reprovision.
 them from the instance role via IMDSv2 at runtime and passes them over vsock.
 Anything baked into the Dockerfile becomes part of PCR0 and ships to every
 machine that ever runs the image.
+## FGCS article: cold start in AWS Nitro Enclaves
+
+This repository is the artifact for *Where does the time go? Dissecting and reducing
+cold start in AWS Nitro Enclaves* (submitted to Future Generation Computer Systems).
+The state described in the article is tag `v2.0-fgcs`, archived on Zenodo:
+[doi:10.5281/zenodo.24693386](https://doi.org/10.5281/zenodo.24693386).
+Tag `v1.0-3ict` is the state described in the earlier 3ICT 2026 paper.
+
+`results/` holds every run (per-launch CSVs, raw marks, environment files) for the
+m5.2xlarge, c7i.2xlarge and m7a.2xlarge; `results/RUNS.md` maps each run to the
+section, table or figure it supports, including runs that were superseded or invalid.
+
+### Where each part of the article comes from
+
+| Article | What | Scripts |
+|---|---|---|
+| Sec. 4 | Set-up: instance, KMS key, data key | `aws/provision.sh`, `scripts/00_setup_host.sh`, `scripts/05_make_data_key.sh` |
+| Sec. 4, Table 1 | Images: Python, padded, static Go | `scripts/10_build_enclave.sh`, `scripts/45_build_padded.sh`, `scripts/47_build_slim.sh`, `enclave/Dockerfile*`, `enclave/slim/` |
+| Sec. 4 | Phase instrumentation, clock alignment | `bench/coldstart_phases.py`, `enclave/app.py` (`boot_info`), `enclave/slim/main.go` |
+| Secs. 5.1-5.3, Fig. 1, Tables 2-4, S2 | Size, memory, vCPU and content sweeps; model fit | `scripts/46_coldstart_phases.sh`, `bench/analyze_coldstart.py`, `bench/fit_model.py` |
+| Secs. 5.4-5.5, Table 5, Fig. 2 | Time to first secret | `scripts/46_coldstart_phases.sh` with `KMS=1`, `aws/allow_pcr0s.sh` |
+| Sec. 5.6, Table 6 | Attestation checks and control | `scripts/48_attestation_checks.sh`, `bench/attest_checks.py` |
+| Secs. 5.7-5.8, Tables 7, S3, S4, S7 | Steady state, stage times, GC settings, memory effect | `bench/steady_paired.py`, `bench/memory_paired.py` |
+| Sec. 5.9, Fig. 3, Table S5 | Clients x enclave vCPUs | `scripts/50_contention.sh` |
+| Sec. 5.10, Fig. 4 | Batches to 50,000 requests (break-even) | `bench/steady_paired.py --batch 50000` |
+| Sec. 5.11, Table S6 | Through the parent's HTTP gateway | `bench/steady_paired.py --transport gateway` |
+| Sec. 6, Table 8 | Replication on other instance families | `aws/launch_extra_instance.sh`, `scripts/49_cross_instance.sh` |
+
+Each script prints its usage when run without arguments; the exact command lines for
+the steady-state runs are in the docstring of `bench/steady_paired.py`.
+
+### Notes
+
+* Runs on the m5.2xlarge and c7i.2xlarge used a 1 s vsock connect timeout that
+  floors start-up at about 1.005 s; `bench/fit_model.py --unclamp` applies the
+  correction described in Section 4. The m7a.2xlarge runs used the fixed harness.
+* Never commit `kms/plaintext_key.b64`, `aws/.stack*` or `aws/*.pem`
+  (all are in `.gitignore`).
+## FGCS article: cold start in AWS Nitro Enclaves
+
+This repository is the artifact for *Where does the time go? Dissecting and reducing
+cold start in AWS Nitro Enclaves* (submitted to Future Generation Computer Systems).
+The state described in the article is tag `v2.0-fgcs`, archived on Zenodo:
+[doi:10.5281/zenodo.24693386](https://doi.org/10.5281/zenodo.24693386).
+Tag `v1.0-3ict` is the state described in the earlier 3ICT 2026 paper.
+
+`results/` holds every run (per-launch CSVs, raw marks, environment files) for the
+m5.2xlarge, c7i.2xlarge and m7a.2xlarge; `results/RUNS.md` maps each run to the
+section, table or figure it supports, including runs that were superseded or invalid.
+
+### Where each part of the article comes from
+
+| Article | What | Scripts |
+|---|---|---|
+| Sec. 4 | Set-up: instance, KMS key, data key | `aws/provision.sh`, `scripts/00_setup_host.sh`, `scripts/05_make_data_key.sh` |
+| Sec. 4, Table 1 | Images: Python, padded, static Go | `scripts/10_build_enclave.sh`, `scripts/45_build_padded.sh`, `scripts/47_build_slim.sh`, `enclave/Dockerfile*`, `enclave/slim/` |
+| Sec. 4 | Phase instrumentation, clock alignment | `bench/coldstart_phases.py`, `enclave/app.py` (`boot_info`), `enclave/slim/main.go` |
+| Secs. 5.1-5.3, Fig. 1, Tables 2-4, S2 | Size, memory, vCPU and content sweeps; model fit | `scripts/46_coldstart_phases.sh`, `bench/analyze_coldstart.py`, `bench/fit_model.py` |
+| Secs. 5.4-5.5, Table 5, Fig. 2 | Time to first secret | `scripts/46_coldstart_phases.sh` with `KMS=1`, `aws/allow_pcr0s.sh` |
+| Sec. 5.6, Table 6 | Attestation checks and control | `scripts/48_attestation_checks.sh`, `bench/attest_checks.py` |
+| Secs. 5.7-5.8, Tables 7, S3, S4, S7 | Steady state, stage times, GC settings, memory effect | `bench/steady_paired.py`, `bench/memory_paired.py` |
+| Sec. 5.9, Fig. 3, Table S5 | Clients x enclave vCPUs | `scripts/50_contention.sh` |
+| Sec. 5.10, Fig. 4 | Batches to 50,000 requests (break-even) | `bench/steady_paired.py --batch 50000` |
+| Sec. 5.11, Table S6 | Through the parent's HTTP gateway | `bench/steady_paired.py --transport gateway` |
+| Sec. 6, Table 8 | Replication on other instance families | `aws/launch_extra_instance.sh`, `scripts/49_cross_instance.sh` |
+
+Each script prints its usage when run without arguments; the exact command lines for
+the steady-state runs are in the docstring of `bench/steady_paired.py`.
+
+### Notes
+
+* Runs on the m5.2xlarge and c7i.2xlarge used a 1 s vsock connect timeout that
+  floors start-up at about 1.005 s; `bench/fit_model.py --unclamp` applies the
+  correction described in Section 4. The m7a.2xlarge runs used the fixed harness.
+* Never commit `kms/plaintext_key.b64`, `aws/.stack*` or `aws/*.pem`
+  (all are in `.gitignore`).
